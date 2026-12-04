@@ -66,8 +66,15 @@ async function signOutInstructor() {
   await signOut(auth);
 }
 
-/** Ensures the current browser has an anonymous session (students only). */
+/**
+ * Ensures the current browser has a session, signing in anonymously only if
+ * nobody is signed in. Waits for Firebase to finish restoring any saved
+ * session first -- on page load auth.currentUser is briefly null even when
+ * an instructor (or a returning student) is signed in, and signing in
+ * anonymously in that window would replace their session.
+ */
 async function ensureAnonymousSession() {
+  if (typeof auth.authStateReady === "function") await auth.authStateReady();
   if (auth.currentUser) return auth.currentUser;
   const cred = await signInAnonymously(auth);
   return cred.user;

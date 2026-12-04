@@ -23,7 +23,7 @@
 <script src="../vendor/jspdf.plugin.autotable.min.js"></script>
 <script src="../pdf-report.js"></script>
 <script type="module">
-import { FirebaseData } from "./firebase-data.js?v=2026-12-04b";
+import { FirebaseData } from "./firebase-data.js?v=2026-12-04c";
 
 const PRODUCT_LABELS = {
   completeFeed: 'Complete Feed', concentrateFeed: 'Concentrate Feed',
@@ -50,8 +50,12 @@ function escapeHtml(str) {
 }
 function quarterLabel(idx) { return `Q${(idx % 4) + 1} Year ${Math.floor(idx / 4) + 1}`; }
 
+// "Back to Dashboard" link, shown only when an instructor is signed in.
+let backLinkHtml = '';
+
 function renderEmptyState(message) {
   document.getElementById('report-subtitle').textContent = '';
+  document.getElementById('header-actions').innerHTML = backLinkHtml;
   document.getElementById('report-body').innerHTML = `<div class="card empty-state"><p>${escapeHtml(message)}</p></div>`;
 }
 
@@ -256,7 +260,7 @@ function renderInstructorSummary(payload) {
 }
 
 function renderDownloadButton(payload) {
-  document.getElementById('header-actions').innerHTML = `<button type="button" id="btn-download-pdf">Download PDF</button>`;
+  document.getElementById('header-actions').innerHTML = `${backLinkHtml}<button type="button" id="btn-download-pdf">Download PDF</button>`;
   document.getElementById('btn-download-pdf').onclick = () => {
     if (payload.type === 'team') PdfReports.downloadTeamReportPdf(payload);
     else PdfReports.downloadInstructorSummaryPdf(payload);
@@ -274,7 +278,10 @@ async function init() {
     return;
   }
 
-  await FirebaseData.ensureAnonymousSession(); // no-op if an instructor is already signed in
+  const user = await FirebaseData.ensureAnonymousSession(); // keeps an instructor's existing session
+  if (user && !user.isAnonymous) {
+    backLinkHtml = `<a class="btn btn-secondary btn-sm" href="instructor-dashboard.html">Back to Dashboard</a>`;
+  }
 
   try {
     const market = await FirebaseData.getMarket(marketId);
@@ -301,6 +308,7 @@ async function init() {
       renderDownloadButton(payload);
     }
   } catch (e) {
+    console.error('Report load failed:', e);
     renderEmptyState("You don't have access to view this report (or it doesn't exist).");
   }
 }
