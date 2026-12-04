@@ -23,9 +23,11 @@ service cloud.firestore {
         get(/databases/$(database)/documents/markets/$(marketId)).data.instructorUid == request.auth.uid;
     }
 
-    function isLinkedToTeam(teamId) {
+    // Link doc IDs are "<uid>_<marketId>_<teamId>" so a link to "team-2" in
+    // one market never counts for a "team-2" in a different market.
+    function isLinkedToTeam(marketId, teamId) {
       return isSignedIn() &&
-        exists(/databases/$(database)/documents/teamAuthLinks/$(request.auth.uid + '_' + teamId));
+        exists(/databases/$(database)/documents/teamAuthLinks/$(request.auth.uid + '_' + marketId + '_' + teamId));
     }
 
     function marketStatus(marketId) {
@@ -81,7 +83,7 @@ service cloud.firestore {
           // dashboard can show PINs to students who lose theirs.
           // "state" (financial position) is readable by the team itself
           // (needed to prefill the decision form) and by the instructor.
-          allow read: if (docId == 'state' && (isMarketInstructor(marketId) || isLinkedToTeam(teamId))) ||
+          allow read: if (docId == 'state' && (isMarketInstructor(marketId) || isLinkedToTeam(marketId, teamId))) ||
                          (docId == 'secret' && isMarketInstructor(marketId));
 
           // Initial creation of both docs happens once, at team-creation
@@ -97,20 +99,20 @@ service cloud.firestore {
         }
 
         match /decisions/{quarterIndex} {
-          allow read: if isMarketInstructor(marketId) || isLinkedToTeam(teamId);
+          allow read: if isMarketInstructor(marketId) || isLinkedToTeam(marketId, teamId);
 
           // A team may only write its own current quarter's decision, and
           // only while the market is active and hasn't already moved past
           // that quarter — the instant currentQuarterIndex advances, this
           // quarter's decisions become permanently read-only by rule, not
           // by convention.
-          allow create, update, delete: if isLinkedToTeam(teamId) &&
+          allow create, update, delete: if isLinkedToTeam(marketId, teamId) &&
             marketStatus(marketId) == 'active' &&
             marketCurrentQuarter(marketId) == int(quarterIndex);
         }
 
         match /reports/{quarterIndex} {
-          allow read: if isMarketInstructor(marketId) || isLinkedToTeam(teamId);
+          allow read: if isMarketInstructor(marketId) || isLinkedToTeam(marketId, teamId);
           // Written only by the instructor's round-processing batch.
           allow write: if isMarketInstructor(marketId);
         }
@@ -130,13 +132,16 @@ service cloud.firestore {
     match /teamAuthLinks/{linkId} {
       allow read: if isSignedIn() && resource.data.authUid == request.auth.uid;
 
-      allow create: if isSignedIn() &&
+      // Create OR update (re-entering the correct PIN for a team this
+      // browser was linked to before, e.g. after "Switch Team") -- either
+      // way the PIN must match the team's private/secret doc.
+      allow create, update: if isSignedIn() &&
         request.resource.data.authUid == request.auth.uid &&
-        linkId == request.auth.uid + '_' + request.resource.data.teamId &&
+        linkId == request.auth.uid + '_' + request.resource.data.marketId + '_' + request.resource.data.teamId &&
         request.resource.data.enteredPin ==
           get(/databases/$(database)/documents/markets/$(request.resource.data.marketId)/teams/$(request.resource.data.teamId)/private/secret).data.pin;
 
-      allow update, delete: if false;
+      allow delete: if false;
     }
   }
 }

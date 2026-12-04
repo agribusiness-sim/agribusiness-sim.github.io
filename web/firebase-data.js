@@ -197,24 +197,35 @@ async function createTeam(marketId, teamName) {
  * Throws (permission-denied, surfaced as a generic Error by the SDK) if
  * the PIN is wrong -- firestore.rules is the actual authority here.
  */
+/**
+ * Link doc IDs include the market so the same browser can belong to a
+ * "team-2" in one market without colliding with a "team-2" in another, and
+ * re-entering a PIN for a team this browser was already linked to (e.g.
+ * after "Switch Team") rewrites the link instead of failing.
+ */
+function linkDocId(uid, marketId, teamId) {
+  return `${uid}_${marketId}_${teamId}`;
+}
+
 async function linkSessionToTeam(marketId, teamId, pin) {
   const user = await ensureAnonymousSession();
-  const linkRef = doc(db, "teamAuthLinks", `${user.uid}_${teamId}`);
+  const linkRef = doc(db, "teamAuthLinks", linkDocId(user.uid, marketId, teamId));
   try {
     await setDoc(linkRef, {
-      marketId, teamId, authUid: user.uid, enteredPin: String(pin), createdAt: serverTimestamp(),
+      marketId, teamId, authUid: user.uid, enteredPin: String(pin).trim(), createdAt: serverTimestamp(),
     });
   } catch (e) {
+    console.error("linkSessionToTeam failed:", e);
     throw new Error("Incorrect PIN.");
   }
   return { teamId };
 }
 
 /** Checks whether this browser is already linked to the given team. */
-async function findExistingLink(teamId) {
+async function findExistingLink(marketId, teamId) {
   const user = auth.currentUser;
   if (!user) return false;
-  const snap = await getDoc(doc(db, "teamAuthLinks", `${user.uid}_${teamId}`));
+  const snap = await getDoc(doc(db, "teamAuthLinks", linkDocId(user.uid, marketId, teamId)));
   return snap.exists();
 }
 
