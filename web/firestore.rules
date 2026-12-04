@@ -75,12 +75,14 @@ service cloud.firestore {
         allow delete: if false;
 
         match /private/{docId} {
-          // Neither "secret" (the PIN) nor "state" (financial position) is
-          // ever directly readable by a team session. "secret" is only ever
-          // reached via get() from the teamAuthLinks create rule below.
-          // "state" IS readable by the team itself (needed to prefill the
-          // decision form / show current position) and by the instructor.
-          allow read: if docId == 'state' && (isMarketInstructor(marketId) || isLinkedToTeam(teamId));
+          // "secret" (the PIN) is never readable by a team session -- for
+          // students it's only reached via get() from the teamAuthLinks
+          // create rule below. The market's instructor CAN read it, so the
+          // dashboard can show PINs to students who lose theirs.
+          // "state" (financial position) is readable by the team itself
+          // (needed to prefill the decision form) and by the instructor.
+          allow read: if (docId == 'state' && (isMarketInstructor(marketId) || isLinkedToTeam(teamId))) ||
+                         (docId == 'secret' && isMarketInstructor(marketId));
 
           // Initial creation of both docs happens once, at team-creation
           // time, before any teamAuthLinks row exists yet for this brand

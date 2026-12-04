@@ -43,6 +43,9 @@ let unsubscribeTeams = null;
 let unsubscribeMarket = null;
 let pdfStatus = 'idle';      // 'idle' | 'generating' | 'done'
 let lastProcessedQuarterIndex = null;
+let teamPins = {};           // {[teamId]: pin|null}
+let pinsDenied = false;      // true if Firestore rules blocked reading PINs
+let pinsVisible = false;     // PINs start hidden in case the screen is projected
 
 function escapeHtml(str) {
   return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -187,6 +190,9 @@ async function openMarket(marketId) {
   market = await FirebaseData.getMarket(marketId);
   lastProcessedQuarterIndex = null;
   pdfStatus = 'idle';
+  teamPins = {};
+  pinsDenied = false;
+  pinsVisible = false;
   render();
   attachMarketListeners();
 }
@@ -217,13 +223,81 @@ function attachMarketListeners() {
 
 async function setupForCurrentState() {
   if (market.status === 'forming') {
-    unsubscribeTeams = FirebaseData.listenToTeams(market.id, (t) => { teams = t; renderFormingBody(); });
+    unsubscribeTeams = FirebaseData.listenToTeams(market.id, (t) => { teams = t; renderFormingBody(); loadPins(); });
     render();
   } else if (market.status === 'active') {
     await loadActiveQuarter();
+    loadPins();
   } else {
+    teams = await FirebaseData.listTeams(market.id);
     render();
+    loadPins();
   }
+}
+
+// ============================================================
+// TEAM PINS (so the instructor can help a team that lost theirs)
+// ============================================================
+
+async function loadPins() {
+  const marketId = market && market.id;
+  if (!marketId || teams.length === 0) return;
+  const { pins, denied } = await FirebaseData.fetchTeamPins(marketId, teams);
+  if (!market || market.id !== marketId) return; // instructor switched markets meanwhile
+  teamPins = pins;
+  pinsDenied = denied;
+  renderPinViews();
+}
+
+function renderPinViews() {
+  if (market && market.status === 'forming') renderFormingBody();
+  else renderPinsCard();
+}
+
+function pinText(teamId) {
+  if (pinsDenied) return '<span class="text-muted">unavailable</span>';
+  const pin = teamPins[teamId];
+  if (!pin) return '<span class="text-muted">…</span>';
+  return pinsVisible
+    ? `<strong style="font-family:monospace; letter-spacing:0.1em;">${escapeHtml(pin)}</strong>`
+    : '<span class="text-muted" style="font-family:monospace;">••••••</span>';
+}
+
+function pinToggleButton() {
+  if (pinsDenied || teams.length === 0) return '';
+  return `<button type="button" class="btn-secondary btn-sm" data-toggle-pins>${pinsVisible ? 'Hide PINs' : 'Show PINs'}</button>`;
+}
+
+function pinsDeniedNote() {
+  return pinsDenied
+    ? `<p class="text-danger" style="margin-top:8px;">Team PINs couldn't be loaded. The updated Firestore security rules (web/firestore.rules) need to be published in the Firebase console before PINs can be shown here.</p>`
+    : '';
+}
+
+function wirePinToggle() {
+  document.querySelectorAll('[data-toggle-pins]').forEach(btn => {
+    btn.onclick = () => { pinsVisible = !pinsVisible; renderPinViews(); };
+  });
+}
+
+function renderPinsCard() {
+  const el = document.getElementById('pins-body');
+  if (!el) return;
+  if (teams.length === 0) { el.innerHTML = ''; return; }
+  el.innerHTML = `
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+        <h2 style="margin:0;">Team PINs</h2>
+        ${pinToggleButton()}
+      </div>
+      <p class="text-muted">Give a team its PIN if they lose it. Market join code: <strong>${escapeHtml(market.joinCode)}</strong></p>
+      ${teams.map(t => `
+        <div class="roster-row"><span class="team-name">${escapeHtml(t.name)}</span><span>PIN: ${pinText(t.id)}</span></div>
+      `).join('')}
+      ${pinsDeniedNote()}
+    </div>
+  `;
+  wirePinToggle();
 }
 
 async function loadActiveQuarter() {
@@ -246,8 +320,8 @@ async function loadActiveQuarter() {
 function renderMarketView() {
   const el = document.getElementById('view-root');
   if (market.status === 'forming') { el.innerHTML = '<div id="forming-body"></div>'; renderFormingBody(); }
-  else if (market.status === 'active') { el.innerHTML = '<div id="active-body"></div><div id="history-body"></div>'; renderActiveBody(); renderHistory(); }
-  else { el.innerHTML = '<div id="completed-body"></div><div id="history-body"></div>'; renderCompletedBody(); renderHistory(); }
+  else if (market.status === 'active') { el.innerHTML = '<div id="active-body"></div><div id="pins-body"></div><div id="history-body"></div>'; renderActiveBody(); renderPinsCard(); renderHistory(); }
+  else { el.innerHTML = '<div id="completed-body"></div><div id="pins-body"></div><div id="history-body"></div>'; renderCompletedBody(); renderPinsCard(); renderHistory(); }
 }
 
 // --- FORMING ---
@@ -259,11 +333,15 @@ function renderFormingBody() {
     <div class="card">
       <h2>Team Formation</h2>
       <p>Share this join code with your students: <strong style="font-size:1.4em; letter-spacing:0.1em;">${escapeHtml(market.joinCode)}</strong></p>
-      <p class="text-muted">${teams.length} of ${market.maxTeams} team slots filled.</p>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+        <p class="text-muted" style="margin:0;">${teams.length} of ${market.maxTeams} team slots filled.</p>
+        ${pinToggleButton()}
+      </div>
       <div style="margin:16px 0;">
         ${teams.length === 0 ? '<p class="text-muted">No teams yet.</p>' : teams.map(t => `
-          <div class="roster-row"><span class="team-name">${escapeHtml(t.name)}</span></div>
+          <div class="roster-row"><span class="team-name">${escapeHtml(t.name)}</span><span>PIN: ${pinText(t.id)}</span></div>
         `).join('')}
+        ${pinsDeniedNote()}
       </div>
       <button type="button" id="btn-lock-market" ${teams.length < 2 ? 'disabled' : ''}>Lock Teams &amp; Start Game</button>
       ${teams.length < 2 ? '<p class="field-hint">Need at least 2 teams before starting.</p>' : ''}
@@ -272,6 +350,7 @@ function renderFormingBody() {
   document.getElementById('btn-lock-market').onclick = async () => {
     await FirebaseData.lockMarket(market.id);
   };
+  wirePinToggle();
 }
 
 // --- ACTIVE (decision collection + processing) ---

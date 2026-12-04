@@ -235,6 +235,27 @@ async function findMyLinkedTeamInMarket(marketId) {
   return snap.docs[0].data().teamId;
 }
 
+/**
+ * Instructor-only: reads each team's PIN from its private/secret doc so the
+ * dashboard can show it (for students who lose theirs). firestore.rules only
+ * allows the market's owning instructor to read 'secret'.
+ * Returns { pins: {[teamId]: pin|null}, denied: bool } -- `denied` is true if
+ * any read was rejected (e.g. the updated rules haven't been published yet).
+ */
+async function fetchTeamPins(marketId, teams) {
+  let denied = false;
+  const entries = await Promise.all(teams.map(async (t) => {
+    try {
+      const snap = await getDoc(doc(db, "markets", marketId, "teams", t.id, "private", "secret"));
+      return [t.id, snap.exists() ? String(snap.data().pin) : null];
+    } catch (e) {
+      denied = true;
+      return [t.id, null];
+    }
+  }));
+  return { pins: Object.fromEntries(entries), denied };
+}
+
 async function fetchTeamState(marketId, teamId) {
   const snap = await getDoc(doc(db, "markets", marketId, "teams", teamId, "private", "state"));
   return snap.exists() ? snap.data() : null;
@@ -342,7 +363,7 @@ export const FirebaseData = {
   onInstructorAuthChanged, registerInstructor, signInInstructor, signOutInstructor,
   ensureAnonymousSession,
   createMarket, lockMarket, getMarket, listenToMarket, lookupMarketByJoinCode, listMyMarkets,
-  listTeams, listenToTeams, createTeam, linkSessionToTeam, findExistingLink, findMyLinkedTeamInMarket, fetchTeamState,
+  listTeams, listenToTeams, createTeam, linkSessionToTeam, findExistingLink, findMyLinkedTeamInMarket, fetchTeamState, fetchTeamPins,
   submitDecision, fetchDecision, listenToRoundDecisions,
   fetchAllTeamStates, fetchAllDecisions, processQuarterAndCommit,
   fetchTeamReport, fetchMarketRound,

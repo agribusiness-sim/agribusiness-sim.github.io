@@ -161,7 +161,7 @@ function renderTeamSelectView() {
     if (!name) { errEl.textContent = 'Enter a team name.'; return; }
     try {
       const { teamId, pin } = await FirebaseData.createTeam(market.id, name);
-      alert(`Your team PIN is: ${pin}\n\nWrite this down and share it with your teammates — it's the only way back into this team, and it won't be shown again.`);
+      alert(`Your team PIN is: ${pin}\n\nWrite this down and share it with your teammates — you'll need it to get back into this team. If you lose it, ask your instructor.`);
       teams = await FirebaseData.listTeams(market.id);
       await selectTeam(teamId);
     } catch (e) { errEl.textContent = e.message; }
