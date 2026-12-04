@@ -23,7 +23,7 @@
 <script src="../vendor/jspdf.plugin.autotable.min.js"></script>
 <script src="../pdf-report.js"></script>
 <script type="module">
-import { FirebaseData } from "./firebase-data.js?v=2026-12-04c"; // bump ?v= whenever firebase-data.js changes, so browsers fetch the new copy
+import { FirebaseData } from "./firebase-data.js?v=2026-12-04d"; // bump ?v= whenever firebase-data.js changes, so browsers fetch the new copy
 
 const PRODUCT_LABELS = {
   completeFeed: 'Complete Feed', concentrateFeed: 'Concentrate Feed',
@@ -93,28 +93,63 @@ function statusLabel(m) {
 // AUTH GATE
 // ============================================================
 
+/** Turns Firebase auth error codes into plain-English messages. */
+function friendlyAuthError(e) {
+  const messages = {
+    'auth/invalid-credential': 'Email or password is incorrect.',
+    'auth/wrong-password': 'Email or password is incorrect.',
+    'auth/user-not-found': 'Email or password is incorrect.',
+    'auth/invalid-email': 'That doesn\'t look like a valid email address.',
+    'auth/missing-email': 'Enter your email address.',
+    'auth/missing-password': 'Enter your password.',
+    'auth/weak-password': 'Password must be at least 6 characters.',
+    'auth/email-already-in-use': 'An account with that email already exists. Sign in instead, or use "Forgot password?".',
+    'auth/too-many-requests': 'Too many attempts. Wait a few minutes and try again, or use "Forgot password?".',
+    'auth/user-disabled': 'This account has been disabled.',
+    'auth/network-request-failed': 'Network error. Check your connection and try again.',
+  };
+  return messages[e && e.code] || (e && e.message) || String(e);
+}
+
 function renderAuthGate() {
   document.getElementById('view-root').innerHTML = `
     <div class="card page--narrow">
       <h2>Instructor Sign In</h2>
-      <div class="field"><label for="auth-email">Email</label><input type="text" id="auth-email"></div>
-      <div class="field"><label for="auth-password">Password</label><input type="text" id="auth-password" placeholder="min 6 characters"></div>
+      <div class="field"><label for="auth-email">Email</label><input type="email" id="auth-email" autocomplete="username"></div>
+      <div class="field"><label for="auth-password">Password</label><input type="password" id="auth-password" placeholder="min 6 characters" autocomplete="current-password"></div>
       <div class="btn-row">
         <button type="button" id="btn-sign-in">Sign In</button>
         <button type="button" class="btn-secondary" id="btn-register">Create Account</button>
       </div>
+      <p style="margin-top:10px;"><a href="#" id="link-forgot-password">Forgot password?</a></p>
       <p id="auth-error" class="text-danger" style="margin-top:10px;"></p>
+      <p id="auth-info" class="text-success" style="margin-top:10px;"></p>
     </div>
   `;
   const err = document.getElementById('auth-error');
+  const info = document.getElementById('auth-info');
+  const emailValue = () => document.getElementById('auth-email').value.trim();
   const run = (fn) => async () => {
-    err.textContent = '';
+    err.textContent = ''; info.textContent = '';
     try {
-      await fn(document.getElementById('auth-email').value.trim(), document.getElementById('auth-password').value);
-    } catch (e) { err.textContent = e.message; }
+      await fn(emailValue(), document.getElementById('auth-password').value);
+    } catch (e) { err.textContent = friendlyAuthError(e); }
   };
   document.getElementById('btn-sign-in').onclick = run(FirebaseData.signInInstructor);
   document.getElementById('btn-register').onclick = run(FirebaseData.registerInstructor);
+  document.getElementById('auth-password').onkeydown = (ev) => {
+    if (ev.key === 'Enter') document.getElementById('btn-sign-in').click();
+  };
+  document.getElementById('link-forgot-password').onclick = async (ev) => {
+    ev.preventDefault();
+    err.textContent = ''; info.textContent = '';
+    const email = emailValue();
+    if (!email) { err.textContent = 'Enter your email address above, then click "Forgot password?" again.'; return; }
+    try {
+      await FirebaseData.sendInstructorPasswordReset(email);
+      info.textContent = `If an account exists for ${email}, a password reset link is on its way. Check your spam or junk folder if it doesn't arrive in a few minutes.`;
+    } catch (e) { err.textContent = friendlyAuthError(e); }
+  };
 }
 
 // ============================================================

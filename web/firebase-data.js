@@ -11,7 +11,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.13.2/firebase-app.js";
 import {
   getAuth, signInAnonymously, signInWithEmailAndPassword,
-  createUserWithEmailAndPassword, signOut, onAuthStateChanged,
+  createUserWithEmailAndPassword, signOut, onAuthStateChanged, sendPasswordResetEmail,
 } from "https://www.gstatic.com/firebasejs/10.13.2/firebase-auth.js";
 import {
   getFirestore, doc, getDoc, getDocs, collection, query, where, orderBy,
@@ -60,6 +60,15 @@ async function registerInstructor(email, password) {
 async function signInInstructor(email, password) {
   const cred = await signInWithEmailAndPassword(auth, email, password);
   return cred.user;
+}
+
+/**
+ * Emails a password-reset link (Firebase-hosted page; the instructor picks a
+ * new password there). Firebase can't email the existing password -- it
+ * never stores passwords in readable form.
+ */
+async function sendInstructorPasswordReset(email) {
+  await sendPasswordResetEmail(auth, email);
 }
 
 async function signOutInstructor() {
@@ -378,7 +387,7 @@ async function fetchMarketRound(marketId, quarterIndex) {
 export const FirebaseData = {
   PRODUCTS,
   auth, db,
-  onInstructorAuthChanged, registerInstructor, signInInstructor, signOutInstructor,
+  onInstructorAuthChanged, registerInstructor, signInInstructor, signOutInstructor, sendInstructorPasswordReset,
   ensureAnonymousSession,
   createMarket, lockMarket, getMarket, listenToMarket, lookupMarketByJoinCode, listMyMarkets,
   listTeams, listenToTeams, createTeam, linkSessionToTeam, findExistingLink, findMyLinkedTeamInMarket, fetchTeamState, fetchTeamPins,
