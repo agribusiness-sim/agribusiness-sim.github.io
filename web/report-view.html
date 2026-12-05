@@ -23,7 +23,7 @@
 <script src="../vendor/jspdf.plugin.autotable.min.js"></script>
 <script src="../pdf-report.js"></script>
 <script type="module">
-import { FirebaseData } from "./firebase-data.js?v=2026-12-04d";
+import { FirebaseData } from "./firebase-data.js?v=2026-12-05a";
 
 const PRODUCT_LABELS = {
   completeFeed: 'Complete Feed', concentrateFeed: 'Concentrate Feed',
@@ -287,6 +287,11 @@ async function init() {
     const market = await FirebaseData.getMarket(marketId);
     if (!market) { renderEmptyState('Market not found.'); return; }
     const qLabel = quarterLabel(quarterIndex);
+    const isInstructor = user && !user.isAnonymous && market.instructorUid === user.uid;
+    if (!isInstructor && quarterIndex >= FirebaseData.resultsReleasedThrough(market)) {
+      renderEmptyState(`${qLabel} results haven't been released yet. Your instructor will release them soon.`);
+      return;
+    }
 
     if (teamId) {
       const teams = await FirebaseData.listTeams(marketId);

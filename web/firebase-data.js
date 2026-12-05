@@ -110,6 +110,7 @@ async function createMarket({ name, interestScenario, maxTeams, totalQuarters = 
         totalQuarters,
         status: "forming",
         currentQuarterIndex: 0,
+        resultsReleasedThrough: 0,
         teamCount: 0,
         createdAt: serverTimestamp(),
         lockedAt: null,
@@ -127,6 +128,30 @@ async function createMarket({ name, interestScenario, maxTeams, totalQuarters = 
 
 async function lockMarket(marketId) {
   await updateDoc(doc(db, "markets", marketId), { status: "active", lockedAt: serverTimestamp() });
+}
+
+/**
+ * Results release: processing a round does NOT show its results to teams.
+ * `resultsReleasedThrough` counts how many quarters' results teams may see
+ * (quarters 0 .. resultsReleasedThrough-1). Processing advances
+ * currentQuarterIndex but leaves this alone, so a round is "processed but
+ * unreleased" while resultsReleasedThrough < currentQuarterIndex. Until the
+ * instructor releases, teams can't see the new report or their updated
+ * financial position, and can't submit next quarter's decisions.
+ * Markets created before this field existed count as fully released.
+ */
+function resultsReleasedThrough(market) {
+  return typeof market.resultsReleasedThrough === "number"
+    ? market.resultsReleasedThrough
+    : market.currentQuarterIndex;
+}
+
+function hasUnreleasedResults(market) {
+  return resultsReleasedThrough(market) < market.currentQuarterIndex;
+}
+
+async function releaseResults(market) {
+  await updateDoc(doc(db, "markets", market.id), { resultsReleasedThrough: market.currentQuarterIndex });
 }
 
 async function getMarket(marketId) {
@@ -360,6 +385,9 @@ async function processQuarterAndCommit(market, teams, teamStates, decisions, qua
   batch.update(marketRef, {
     currentQuarterIndex: nextQuarterIndex,
     status: completed ? "completed" : "active",
+    // Written explicitly (not just left alone) so older markets without the
+    // field also hold this round back until the instructor releases it.
+    resultsReleasedThrough: resultsReleasedThrough(market),
   });
 
   await batch.commit();
@@ -389,7 +417,7 @@ export const FirebaseData = {
   auth, db,
   onInstructorAuthChanged, registerInstructor, signInInstructor, signOutInstructor, sendInstructorPasswordReset,
   ensureAnonymousSession,
-  createMarket, lockMarket, getMarket, listenToMarket, lookupMarketByJoinCode, listMyMarkets,
+  createMarket, lockMarket, getMarket, resultsReleasedThrough, hasUnreleasedResults, releaseResults, listenToMarket, lookupMarketByJoinCode, listMyMarkets,
   listTeams, listenToTeams, createTeam, linkSessionToTeam, findExistingLink, findMyLinkedTeamInMarket, fetchTeamState, fetchTeamPins,
   submitDecision, fetchDecision, listenToRoundDecisions,
   fetchAllTeamStates, fetchAllDecisions, processQuarterAndCommit,

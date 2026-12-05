@@ -19,7 +19,7 @@
 
 <script src="../simulation-engine.js"></script>
 <script type="module">
-import { FirebaseData } from "./firebase-data.js?v=2026-12-04d";
+import { FirebaseData } from "./firebase-data.js?v=2026-12-05a";
 
 const PRODUCT_LABELS = {
   completeFeed: 'Complete Feed', concentrateFeed: 'Concentrate Feed',
@@ -91,8 +91,9 @@ function watchMarket() {
   unsubscribeMarket = FirebaseData.listenToMarket(market.id, (m) => {
     if (!m) return;
     const quarterChanged = market.currentQuarterIndex !== m.currentQuarterIndex;
+    const releaseChanged = FirebaseData.resultsReleasedThrough(market) !== FirebaseData.resultsReleasedThrough(m);
     market = m;
-    if (myTeamId && quarterChanged) {
+    if (myTeamId && (quarterChanged || releaseChanged)) {
       loadDecisionContext().then(render).catch((e) => {
         console.error('Failed to refresh after quarter change:', e);
         render();
@@ -185,6 +186,10 @@ async function selectTeam(teamId) {
 // ============================================================
 
 async function loadDecisionContext() {
+  teamState = null; existingDecision = null; referenceAvgPrices = null;
+  // While a processed round awaits release, the team's updated financial
+  // position stays hidden (firestore.rules blocks reading it), so skip loading.
+  if (FirebaseData.hasUnreleasedResults(market)) return;
   teamState = await FirebaseData.fetchTeamState(market.id, myTeamId);
   if (market.status !== 'completed') {
     existingDecision = await FirebaseData.fetchDecision(market.id, myTeamId, market.currentQuarterIndex);
@@ -226,12 +231,26 @@ function renderDecisionView() {
   const el = document.getElementById('view-root');
   const team = teams.find(t => t.id === myTeamId);
 
+  if (market.status !== 'forming' && FirebaseData.hasUnreleasedResults(market)) {
+    const done = market.status === 'completed';
+    el.innerHTML = `
+      <div class="card">
+        <h2>${escapeHtml(team.name)} — Waiting for Results</h2>
+        <p>Your instructor has processed ${escapeHtml(quarterLabel(market.currentQuarterIndex - 1))}. Results will appear here once your instructor releases them${done ? '.' : `, and then you can enter your ${escapeHtml(quarterLabel(market.currentQuarterIndex))} decisions.`}</p>
+        <p class="text-muted">This page updates on its own. No need to refresh.</p>
+      </div>
+      ${renderPastReportsCard()}
+    `;
+    return;
+  }
+
   if (market.status === 'completed') {
     el.innerHTML = `
       <div class="card">
         <h2>${escapeHtml(team.name)} — Game Complete</h2>
-        <p>All ${market.totalQuarters} quarters have been processed. See your instructor for final reports.</p>
+        <p>All ${market.totalQuarters} quarters have been processed. Your reports are below.</p>
       </div>
+      ${renderPastReportsCard()}
     `;
     return;
   }
@@ -327,7 +346,7 @@ function renderDecisionView() {
       <p id="submit-status" class="text-success" style="margin-top:8px;"></p>
     </div>
 
-    ${market.currentQuarterIndex > 0 ? renderPastReportsCard() : ''}
+    ${renderPastReportsCard()}
   `;
 
   document.getElementById('decision-form').addEventListener('input', updateValidation);
@@ -367,8 +386,10 @@ async function handleSubmitDecision() {
 }
 
 function renderPastReportsCard() {
+  // Only quarters the instructor has released.
   const quarters = [];
-  for (let q = market.currentQuarterIndex - 1; q >= 0; q--) quarters.push(q);
+  for (let q = FirebaseData.resultsReleasedThrough(market) - 1; q >= 0; q--) quarters.push(q);
+  if (quarters.length === 0) return '';
   return `
     <div class="card">
       <h2>Past Reports</h2>

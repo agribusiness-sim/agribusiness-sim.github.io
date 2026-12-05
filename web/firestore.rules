@@ -38,6 +38,18 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/markets/$(marketId)).data.currentQuarterIndex;
     }
 
+    // How many quarters' results teams may see. Processing a round advances
+    // currentQuarterIndex; the instructor's "Release Results" click advances
+    // this. Markets created before this field existed count as fully released.
+    function releasedThrough(marketId) {
+      let m = get(/databases/$(database)/documents/markets/$(marketId)).data;
+      return m.get('resultsReleasedThrough', m.currentQuarterIndex);
+    }
+
+    function allResultsReleased(marketId) {
+      return releasedThrough(marketId) >= marketCurrentQuarter(marketId);
+    }
+
     match /markets/{marketId} {
       allow read: if isSignedIn();
 
@@ -81,9 +93,12 @@ service cloud.firestore {
           // students it's only reached via get() from the teamAuthLinks
           // create rule below. The market's instructor CAN read it, so the
           // dashboard can show PINs to students who lose theirs.
-          // "state" (financial position) is readable by the team itself
-          // (needed to prefill the decision form) and by the instructor.
-          allow read: if (docId == 'state' && (isMarketInstructor(marketId) || isLinkedToTeam(marketId, teamId))) ||
+          // "state" (financial position) is readable by the instructor, and by
+          // the team itself (to prefill the decision form) -- but not while a
+          // processed round is waiting to be released, since the updated cash
+          // and inventory would give the results away.
+          allow read: if (docId == 'state' && (isMarketInstructor(marketId) ||
+                           (isLinkedToTeam(marketId, teamId) && allResultsReleased(marketId)))) ||
                          (docId == 'secret' && isMarketInstructor(marketId));
 
           // Initial creation of both docs happens once, at team-creation
@@ -105,14 +120,18 @@ service cloud.firestore {
           // only while the market is active and hasn't already moved past
           // that quarter — the instant currentQuarterIndex advances, this
           // quarter's decisions become permanently read-only by rule, not
-          // by convention.
+          // by convention. Teams also can't submit until the previous
+          // round's results have been released to them.
           allow create, update, delete: if isLinkedToTeam(marketId, teamId) &&
             marketStatus(marketId) == 'active' &&
-            marketCurrentQuarter(marketId) == int(quarterIndex);
+            marketCurrentQuarter(marketId) == int(quarterIndex) &&
+            allResultsReleased(marketId);
         }
 
         match /reports/{quarterIndex} {
-          allow read: if isMarketInstructor(marketId) || isLinkedToTeam(marketId, teamId);
+          // Teams see a quarter's report only after the instructor releases it.
+          allow read: if isMarketInstructor(marketId) ||
+            (isLinkedToTeam(marketId, teamId) && int(quarterIndex) < releasedThrough(marketId));
           // Written only by the instructor's round-processing batch.
           allow write: if isMarketInstructor(marketId);
         }
@@ -123,8 +142,9 @@ service cloud.firestore {
         // comparison) — deliberately visible to any signed-in participant,
         // matching the local-file version's existing (unenforced) boundary
         // for this data. Individual team reports remain strictly isolated
-        // above.
-        allow read: if isSignedIn();
+        // above. Hidden from teams until the instructor releases that round.
+        allow read: if isMarketInstructor(marketId) ||
+          (isSignedIn() && int(quarterIndex) < releasedThrough(marketId));
         allow write: if isMarketInstructor(marketId);
       }
     }

@@ -23,7 +23,7 @@
 <script src="../vendor/jspdf.plugin.autotable.min.js"></script>
 <script src="../pdf-report.js"></script>
 <script type="module">
-import { FirebaseData } from "./firebase-data.js?v=2026-12-04d"; // bump ?v= whenever firebase-data.js changes, so browsers fetch the new copy
+import { FirebaseData } from "./firebase-data.js?v=2026-12-05a"; // bump ?v= whenever firebase-data.js changes, so browsers fetch the new copy
 
 const PRODUCT_LABELS = {
   completeFeed: 'Complete Feed', concentrateFeed: 'Concentrate Feed',
@@ -85,8 +85,10 @@ function renderHeader() {
 
 function statusLabel(m) {
   if (m.status === 'forming') return `Forming (${m.teamCount}/${m.maxTeams} teams)`;
-  if (m.status === 'active') return `${quarterLabel(m.currentQuarterIndex)} (quarter ${m.currentQuarterIndex + 1} of ${m.totalQuarters})`;
-  return 'Complete';
+  const pending = FirebaseData.hasUnreleasedResults(m)
+    ? ` — ${quarterLabel(m.currentQuarterIndex - 1)} results not yet released` : '';
+  if (m.status === 'active') return `${quarterLabel(m.currentQuarterIndex)} (quarter ${m.currentQuarterIndex + 1} of ${m.totalQuarters})${pending}`;
+  return `Complete${pending}`;
 }
 
 // ============================================================
@@ -246,8 +248,11 @@ function attachMarketListeners() {
     if (!m) return;
     const statusChanged = market && market.status !== m.status;
     const quarterChanged = market && market.currentQuarterIndex !== m.currentQuarterIndex;
+    const releaseChanged = market &&
+      FirebaseData.resultsReleasedThrough(market) !== FirebaseData.resultsReleasedThrough(m);
     market = m;
     if (statusChanged || quarterChanged) { setupForCurrentState(); }
+    else if (releaseChanged && market.status !== 'forming') { renderMarketView(); }
     renderHeader();
     if (market.status === 'forming') renderFormingBody();
   });
@@ -369,10 +374,15 @@ function renderActiveBody() {
     return;
   }
 
+  const awaitingRelease = FirebaseData.hasUnreleasedResults(market);
+
   el.innerHTML = `
+    ${awaitingRelease ? renderReleaseCard() : ''}
     <div class="card">
       <h2>Collect Team Decisions — ${quarterLabel(market.currentQuarterIndex)}</h2>
-      <p class="text-muted">${submittedCount} of ${teams.length} teams submitted. Updates live as teams submit — no action needed to refresh.</p>
+      ${awaitingRelease
+        ? `<p class="text-muted">Teams can't submit ${quarterLabel(market.currentQuarterIndex)} decisions until you release ${quarterLabel(market.currentQuarterIndex - 1)} results.</p>`
+        : `<p class="text-muted">${submittedCount} of ${teams.length} teams submitted. Updates live as teams submit — no action needed to refresh.</p>`}
       <div style="margin-top:16px;">
         ${teams.map(t => renderRosterRow(t, decisions[t.id], validation[t.id])).join('')}
         ${pinsDeniedNote()}
@@ -382,13 +392,55 @@ function renderActiveBody() {
           <input type="checkbox" id="chk-override-errors"> Process anyway despite flagged errors above</label>` : ''}
         <button type="button" id="btn-process-quarter" ${allIn ? '' : 'disabled'}>Approve &amp; Process Quarter</button>
       </div>
+      <p class="field-hint">Processing does not show results to teams. You'll review them first, then click "Release Results to Teams".</p>
     </div>
-    ${lastProcessedQuarterIndex !== null ? renderResultsCard(lastProcessedQuarterIndex) : ''}
   `;
 
   const processBtn = document.getElementById('btn-process-quarter');
   if (processBtn) processBtn.onclick = handleProcessQuarter;
+  wireReleaseButton();
   wireReportButtons();
+}
+
+// --- RESULTS RELEASE (instructor reviews results before teams see them) ---
+
+function renderReleaseCard() {
+  const q = market.currentQuarterIndex - 1;
+  const isFinal = market.status === 'completed';
+  return `
+    <div class="card" style="border:2px solid #c98a00;">
+      <h2>${escapeHtml(quarterLabel(q))} Results Ready — Not Yet Released</h2>
+      <p>Teams can't see these results yet${isFinal ? '' : `, and can't start ${escapeHtml(quarterLabel(market.currentQuarterIndex))} decisions`}. Review the reports below, then release them when you're ready, for example in class.</p>
+      ${lastProcessedQuarterIndex === q ? '<p class="text-success">PDF reports downloaded for every team, plus the instructor summary.</p>' : ''}
+      <div class="btn-row" style="margin:12px 0;">
+        ${teams.map(t => `
+          <button type="button" class="btn-secondary btn-sm" data-pdf-team="${t.id}" data-quarter="${q}">${escapeHtml(t.name)} PDF</button>
+          <a class="btn btn-secondary btn-sm" href="report-view.html?market=${encodeURIComponent(market.id)}&team=${encodeURIComponent(t.id)}&quarter=${q}" target="_blank">View ${escapeHtml(t.name)}</a>
+        `).join('')}
+        <button type="button" class="btn-secondary btn-sm" data-pdf-summary data-quarter="${q}">Summary PDF</button>
+        <a class="btn btn-secondary btn-sm" href="report-view.html?market=${encodeURIComponent(market.id)}&quarter=${q}" target="_blank">View Summary</a>
+      </div>
+      <button type="button" id="btn-release-results">Release Results to Teams</button>
+      <p id="release-error" class="text-danger" style="margin-top:8px;"></p>
+    </div>
+  `;
+}
+
+function wireReleaseButton() {
+  const btn = document.getElementById('btn-release-results');
+  if (!btn) return;
+  btn.onclick = async () => {
+    const q = market.currentQuarterIndex - 1;
+    if (!confirm(`Release ${quarterLabel(q)} results to all teams now? Teams will see them right away${market.status === 'completed' ? '' : ' and can start entering next quarter\'s decisions'}.`)) return;
+    btn.disabled = true;
+    try {
+      await FirebaseData.releaseResults(market);
+      // listenToMarket picks up the change and re-renders.
+    } catch (e) {
+      btn.disabled = false;
+      document.getElementById('release-error').textContent = `Could not release results: ${e.message}`;
+    }
+  };
 }
 
 function renderRosterRow(team, decision, validation) {
@@ -428,7 +480,10 @@ async function handleProcessQuarter() {
     await generateAllPdfs(quarterIndex, teamReports, marketReport);
     lastProcessedQuarterIndex = quarterIndex;
     pdfStatus = 'done';
-    // listenToMarket's callback will pick up the new currentQuarterIndex/status and reload.
+    // listenToMarket's callback picks up the new currentQuarterIndex/status and
+    // reloads; re-render in case that already happened while PDFs were generating.
+    if (document.getElementById('active-body')) renderActiveBody();
+    else if (document.getElementById('completed-body')) renderCompletedBody();
   } catch (e) {
     pdfStatus = 'idle';
     alert(`Could not process quarter: ${e.message}`);
@@ -450,28 +505,16 @@ async function generateAllPdfs(quarterIndex, teamReports, marketReport) {
   });
 }
 
-function renderResultsCard(quarterIndex) {
-  return `
-    <div class="card">
-      <h2>Quarter Processed: ${escapeHtml(quarterLabel(quarterIndex))}</h2>
-      <p class="text-success">PDF reports downloaded for every team, plus the instructor summary.</p>
-      <div class="btn-row">
-        ${teams.map(t => `
-          <button type="button" class="btn-secondary btn-sm" data-pdf-team="${t.id}" data-quarter="${quarterIndex}">Re-download ${escapeHtml(t.name)} PDF</button>
-          <a class="btn btn-secondary btn-sm" href="report-view.html?market=${encodeURIComponent(market.id)}&team=${encodeURIComponent(t.id)}&quarter=${quarterIndex}" target="_blank">View ${escapeHtml(t.name)}</a>
-        `).join('')}
-        <button type="button" class="btn-secondary btn-sm" data-pdf-summary data-quarter="${quarterIndex}">Re-download Summary PDF</button>
-        <a class="btn btn-secondary btn-sm" href="report-view.html?market=${encodeURIComponent(market.id)}&quarter=${quarterIndex}" target="_blank">View Summary</a>
-      </div>
-    </div>
-  `;
-}
-
 // --- COMPLETED ---
 
 function renderCompletedBody() {
   const el = document.getElementById('completed-body');
-  el.innerHTML = `<div class="card"><h2>Game Complete</h2><p>All ${market.totalQuarters} quarters have been processed. Reports remain available below.</p></div>`;
+  if (!el) return;
+  el.innerHTML = `
+    ${FirebaseData.hasUnreleasedResults(market) ? renderReleaseCard() : ''}
+    <div class="card"><h2>Game Complete</h2><p>All ${market.totalQuarters} quarters have been processed. Reports remain available below.</p></div>`;
+  wireReleaseButton();
+  wireReportButtons();
 }
 
 // --- HISTORY (past quarters, lazy-loaded PDF re-download) ---
@@ -479,8 +522,10 @@ function renderCompletedBody() {
 function renderHistory() {
   const el = document.getElementById('history-body');
   if (!el || market.currentQuarterIndex === 0) { if (el) el.innerHTML = ''; return; }
+  // The newest quarter appears in the release card until it's released.
   const quarters = [];
-  for (let q = market.currentQuarterIndex - 1; q >= 0; q--) quarters.push(q);
+  for (let q = FirebaseData.resultsReleasedThrough(market) - 1; q >= 0; q--) quarters.push(q);
+  if (quarters.length === 0) { el.innerHTML = ''; return; }
   el.innerHTML = `
     <div class="card">
       <h2>Quarter History</h2>
